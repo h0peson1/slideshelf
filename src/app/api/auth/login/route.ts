@@ -148,7 +148,7 @@ export async function POST(request: NextRequest) {
             id: authUser.id,
             name: displayName,
             email: normalizedEmail,
-            passwordHash: "!supabase-auth",
+            passwordHash: null,
             role: effectiveRole,
           },
         });
@@ -197,7 +197,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const passwordValid = await verifyPassword(password, user.passwordHash);
+    const passwordValid = user.passwordHash
+      ? await verifyPassword(password, user.passwordHash)
+      : false;
     if (!passwordValid) {
       return NextResponse.json(
         { error: "Invalid email or password." },

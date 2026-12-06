@@ -10,7 +10,7 @@ export type DbUser = {
   id: string;
   name: string;
   email: string;
-  passwordHash: string;
+  passwordHash: string | null;
   role: Role;
   tokenVersion: number;
   createdAt: string;
@@ -316,14 +316,14 @@ export const db = {
     },
 
     async create(args: {
-      data: { id?: string; name: string; email: string; passwordHash: string; role: Role };
+      data: { id?: string; name: string; email: string; passwordHash?: string | null; role: Role };
     }): Promise<DbUser> {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
-        const insertPayload: Record<string, string> = {
+        const insertPayload: Record<string, string | null> = {
           name: args.data.name,
           email: args.data.email.toLowerCase(),
-          password_hash: args.data.passwordHash,
+          password_hash: args.data.passwordHash ?? null,
           role: args.data.role,
         };
         if (args.data.id) {
@@ -354,7 +354,10 @@ export const db = {
       const now = new Date().toISOString();
       const newUser: DbUser = {
         id: args.data.id || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        ...args.data,
+        name: args.data.name,
+        email: args.data.email,
+        passwordHash: args.data.passwordHash ?? null,
+        role: args.data.role,
         tokenVersion: 1,
         createdAt: now,
         updatedAt: now,
