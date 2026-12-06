@@ -111,26 +111,19 @@ export async function uploadSlideFile(params: UploadParams): Promise<StorageResu
   );
 
   if (isSupabaseConfigured()) {
-    const supabase = getSupabaseAdmin();
-    if (supabase) {
-      try {
-        const { error: uploadError } = await supabase.storage
-          .from(BUCKET_NAME)
-          .upload(storagePath, params.buffer, {
-            contentType: params.fileType || "application/octet-stream",
-            upsert: true,
-          });
+    const supabase = getSupabaseAdmin()!;
+    const { error: uploadError } = await supabase.storage
+      .from(BUCKET_NAME)
+      .upload(storagePath, params.buffer, {
+        contentType: params.fileType || "application/octet-stream",
+        upsert: true,
+      });
 
-        if (uploadError) {
-          console.error("Supabase Storage upload error:", uploadError);
-          throw new Error(uploadError.message);
-        }
-
-        return { storagePath, driver: "supabase" };
-      } catch (err) {
-        console.error("Supabase storage error, attempting local fallback:", err);
-      }
+    if (uploadError) {
+      throw new Error(`Supabase Storage upload error: ${uploadError.message}`);
     }
+
+    return { storagePath, driver: "supabase" };
   }
 
   // Local fallback storage driver
@@ -150,21 +143,15 @@ export async function uploadSlideFile(params: UploadParams): Promise<StorageResu
  */
 export async function deleteSlideFile(storagePath: string): Promise<void> {
   if (isSupabaseConfigured()) {
-    const supabase = getSupabaseAdmin();
-    if (supabase) {
-      try {
-        const { error } = await supabase.storage
-          .from(BUCKET_NAME)
-          .remove([storagePath]);
+    const supabase = getSupabaseAdmin()!;
+    const { error } = await supabase.storage
+      .from(BUCKET_NAME)
+      .remove([storagePath]);
 
-        if (error) {
-          console.warn("Supabase Storage delete warning:", error.message);
-        }
-        return;
-      } catch (err) {
-        console.warn("Supabase delete error:", err);
-      }
+    if (error) {
+      console.warn("Supabase Storage delete warning:", error.message);
     }
+    return;
   }
 
   // Local fallback deletion
@@ -187,27 +174,18 @@ export async function getSignedSlideUrl(
   const isDownload = mode === "download";
 
   if (isSupabaseConfigured()) {
-    const supabase = getSupabaseAdmin();
-    if (supabase) {
-      try {
-        const { data, error } = await supabase.storage
-          .from(BUCKET_NAME)
-          .createSignedUrl(storagePath, 15 * 60, {
-            download: isDownload ? originalFileName : false,
-          });
+    const supabase = getSupabaseAdmin()!;
+    const { data, error } = await supabase.storage
+      .from(BUCKET_NAME)
+      .createSignedUrl(storagePath, 15 * 60, {
+        download: isDownload ? originalFileName : false,
+      });
 
-        if (error) {
-          console.error("Supabase signed URL error:", error);
-          throw new Error(error.message);
-        }
-
-        if (data?.signedUrl) {
-          return data.signedUrl;
-        }
-      } catch (err) {
-        console.warn("Supabase signed URL generation failed, falling back to local:", err);
-      }
+    if (error || !data?.signedUrl) {
+      throw new Error(`Supabase signed URL error: ${error?.message ?? "No signed URL returned"}`);
     }
+
+    return data.signedUrl;
   }
 
   // Local driver: Generate signed HMAC/JWT token for internal serve endpoint

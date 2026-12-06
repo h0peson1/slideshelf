@@ -10,8 +10,8 @@ function LoginForm() {
   const params = useSearchParams();
   const from = params.get("from") || "/rep";
 
-  const [email, setEmail] = useState("rep@university.edu");
-  const [password, setPassword] = useState("password123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -98,7 +98,7 @@ function LoginForm() {
 
       <div className="mt-6 border-t border-[var(--line)] pt-5 text-center">
         <p className="text-xs text-ink-soft">
-          Default Course Rep: <span className="font-semibold text-ink">rep@university.edu</span> / password123
+          Sign in with an authorized Course Rep account.
         </p>
         <p className="mt-3 text-sm text-ink-soft">
           Looking for lecture slides?{" "}

@@ -1,3 +1,4 @@
+
 -- =========================================================
 -- SlideShelf — Supabase Database & Storage Setup
 -- =========================================================
@@ -57,10 +58,14 @@ ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.courses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.slides ENABLE ROW LEVEL SECURITY;
 
--- Allow service-role (backend) full access
-CREATE POLICY "Service Role Full Access Users" ON public.users FOR ALL USING (true);
-CREATE POLICY "Service Role Full Access Courses" ON public.courses FOR ALL USING (true);
-CREATE POLICY "Service Role Full Access Slides" ON public.slides FOR ALL USING (true);
+-- Allow service-role (backend) full access only
+DROP POLICY IF EXISTS "Service Role Full Access Users" ON public.users;
+DROP POLICY IF EXISTS "Service Role Full Access Courses" ON public.courses;
+DROP POLICY IF EXISTS "Service Role Full Access Slides" ON public.slides;
+
+CREATE POLICY "Service Role Full Access Users" ON public.users FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY "Service Role Full Access Courses" ON public.courses FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY "Service Role Full Access Slides" ON public.slides FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- 5. Storage Bucket Creation (Private Bucket: lecture-slides)
 -- You can create this through the Supabase Dashboard -> Storage -> New Bucket ('lecture-slides', Private),
@@ -76,8 +81,9 @@ VALUES (
 ON CONFLICT (id) DO NOTHING;
 
 -- Storage RLS: Restrict direct client access so signed URLs must be used
+DROP POLICY IF EXISTS "Service Role Storage Access" ON storage.objects;
 CREATE POLICY "Service Role Storage Access" ON storage.objects
-FOR ALL USING (bucket_id = 'lecture-slides');
+FOR ALL TO service_role USING (bucket_id = 'lecture-slides') WITH CHECK (bucket_id = 'lecture-slides');
 
 -- 6. Initial Seed Data (Users & Courses)
 -- Default passwords are: password123 (bcrypt hashed)

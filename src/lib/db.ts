@@ -268,31 +268,29 @@ export const db = {
   user: {
     async findUnique(args: { where: { email?: string; id?: string } }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            let query = supabase.from("users").select("*");
-            if (args.where.email) {
-              query = query.ilike("email", args.where.email.trim());
-            } else if (args.where.id) {
-              query = query.eq("id", args.where.id);
-            }
-            const { data, error } = await query.maybeSingle();
-            if (!error && data) {
-              return {
-                id: data.id,
-                name: data.name,
-                email: data.email,
-                passwordHash: data.password_hash,
-                role: data.role as Role,
-                createdAt: data.created_at,
-                updatedAt: data.updated_at,
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase user query failed, checking fallback:", err);
-          }
+        const supabase = getSupabaseAdmin()!;
+        let query = supabase.from("users").select("*");
+        if (args.where.email) {
+          query = query.ilike("email", args.where.email.trim());
+        } else if (args.where.id) {
+          query = query.eq("id", args.where.id);
         }
+        const { data, error } = await query.maybeSingle();
+        if (error) {
+          throw new Error(`Supabase user query failed: ${error.message}`);
+        }
+        if (!data) {
+          return null;
+        }
+        return {
+          id: data.id,
+          name: data.name,
+          email: data.email,
+          passwordHash: data.password_hash,
+          role: data.role as Role,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+        };
       }
 
       const data = ensureDbFile();
@@ -306,38 +304,37 @@ export const db = {
     },
 
     async create(args: {
-      data: { name: string; email: string; passwordHash: string; role: Role };
+      data: { id?: string; name: string; email: string; passwordHash: string; role: Role };
     }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            const { data, error } = await supabase
-              .from("users")
-              .insert({
-                name: args.data.name,
-                email: args.data.email.toLowerCase(),
-                password_hash: args.data.passwordHash,
-                role: args.data.role,
-              })
-              .select()
-              .single();
-
-            if (!error && data) {
-              return {
-                id: data.id,
-                name: data.name,
-                email: data.email,
-                passwordHash: data.password_hash,
-                role: data.role as Role,
-                createdAt: data.created_at,
-                updatedAt: data.updated_at,
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase user insert failed, using fallback:", err);
-          }
+        const supabase = getSupabaseAdmin()!;
+        const insertPayload: Record<string, string> = {
+          name: args.data.name,
+          email: args.data.email.toLowerCase(),
+          password_hash: args.data.passwordHash,
+          role: args.data.role,
+        };
+        if (args.data.id) {
+          insertPayload.id = args.data.id;
         }
+        const { data, error } = await supabase
+          .from("users")
+          .insert(insertPayload)
+          .select()
+          .single();
+
+        if (error || !data) {
+          throw new Error(`Supabase user insert failed: ${error?.message ?? "No data returned"}`);
+        }
+        return {
+          id: data.id,
+          name: data.name,
+          email: data.email,
+          passwordHash: data.password_hash,
+          role: data.role as Role,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+        };
       }
 
       const data = ensureDbFile();
@@ -361,42 +358,34 @@ export const db = {
       include?: { _count?: { select?: { slides?: boolean } } };
     }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            let query = supabase.from("courses").select("*, slides(count)");
-            if (args?.where?.level !== undefined) {
-              query = query.eq("level", args.where.level);
-            }
-            if (args?.where?.semester !== undefined) {
-              query = query.eq("semester", args.where.semester);
-            }
-            query = query.order("code", { ascending: args?.orderBy?.code !== "desc" });
-
-            const { data, error } = await query;
-            if (!error && data) {
-              return data.map((c: any) => ({
-                id: c.id,
-                code: c.code,
-                title: c.title,
-                level: c.level,
-                semester: c.semester,
-                lecturerName: c.lecturer_name ?? null,
-                lecturerEmail: c.lecturer_email ?? null,
-                createdAt: c.created_at,
-                updatedAt: c.updated_at,
-                _count: {
-                  slides: c.slides?.[0]?.count ?? 0,
-                },
-              }));
-            }
-            if (error) {
-              console.warn("Supabase course query error, checking fallback:", error.message);
-            }
-          } catch (err) {
-            console.warn("Supabase course query failed, checking fallback:", err);
-          }
+        const supabase = getSupabaseAdmin()!;
+        let query = supabase.from("courses").select("*, slides(count)");
+        if (args?.where?.level !== undefined) {
+          query = query.eq("level", args.where.level);
         }
+        if (args?.where?.semester !== undefined) {
+          query = query.eq("semester", args.where.semester);
+        }
+        query = query.order("code", { ascending: args?.orderBy?.code !== "desc" });
+
+        const { data, error } = await query;
+        if (error) {
+          throw new Error(`Supabase course query failed: ${error.message}`);
+        }
+        return (data ?? []).map((c: any) => ({
+          id: c.id,
+          code: c.code,
+          title: c.title,
+          level: c.level,
+          semester: c.semester,
+          lecturerName: c.lecturer_name ?? null,
+          lecturerEmail: c.lecturer_email ?? null,
+          createdAt: c.created_at,
+          updatedAt: c.updated_at,
+          _count: {
+            slides: c.slides?.[0]?.count ?? 0,
+          },
+        }));
       }
 
       const data = ensureDbFile();
@@ -426,36 +415,34 @@ export const db = {
       include?: { _count?: { select?: { slides?: boolean } } };
     }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            let query = supabase.from("courses").select("*, slides(count)");
-            if (args.where.id) {
-              query = query.eq("id", args.where.id);
-            } else if (args.where.code) {
-              query = query.ilike("code", args.where.code.trim());
-            }
-            const { data, error } = await query.maybeSingle();
-            if (!error && data) {
-              return {
-                id: data.id,
-                code: data.code,
-                title: data.title,
-                level: data.level,
-                semester: data.semester,
-                lecturerName: data.lecturer_name ?? null,
-                lecturerEmail: data.lecturer_email ?? null,
-                createdAt: data.created_at,
-                updatedAt: data.updated_at,
-                _count: {
-                  slides: data.slides?.[0]?.count ?? 0,
-                },
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase course findUnique failed:", err);
-          }
+        const supabase = getSupabaseAdmin()!;
+        let query = supabase.from("courses").select("*, slides(count)");
+        if (args.where.id) {
+          query = query.eq("id", args.where.id);
+        } else if (args.where.code) {
+          query = query.ilike("code", args.where.code.trim());
         }
+        const { data, error } = await query.maybeSingle();
+        if (error) {
+          throw new Error(`Supabase course findUnique failed: ${error.message}`);
+        }
+        if (!data) {
+          return null;
+        }
+        return {
+          id: data.id,
+          code: data.code,
+          title: data.title,
+          level: data.level,
+          semester: data.semester,
+          lecturerName: data.lecturer_name ?? null,
+          lecturerEmail: data.lecturer_email ?? null,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+          _count: {
+            slides: data.slides?.[0]?.count ?? 0,
+          },
+        };
       }
 
       const data = ensureDbFile();
@@ -487,39 +474,34 @@ export const db = {
       };
     }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            const { data, error } = await supabase
-              .from("courses")
-              .insert({
-                code: args.data.code.trim().toUpperCase(),
-                title: args.data.title.trim(),
-                level: args.data.level,
-                semester: args.data.semester,
-                lecturer_name: args.data.lecturerName?.trim() || null,
-                lecturer_email: args.data.lecturerEmail?.trim() || null,
-              })
-              .select()
-              .single();
+        const supabase = getSupabaseAdmin()!;
+        const { data, error } = await supabase
+          .from("courses")
+          .insert({
+            code: args.data.code.trim().toUpperCase(),
+            title: args.data.title.trim(),
+            level: args.data.level,
+            semester: args.data.semester,
+            lecturer_name: args.data.lecturerName?.trim() || null,
+            lecturer_email: args.data.lecturerEmail?.trim() || null,
+          })
+          .select()
+          .single();
 
-            if (!error && data) {
-              return {
-                id: data.id,
-                code: data.code,
-                title: data.title,
-                level: data.level,
-                semester: data.semester,
-                lecturerName: data.lecturer_name ?? null,
-                lecturerEmail: data.lecturer_email ?? null,
-                createdAt: data.created_at,
-                updatedAt: data.updated_at,
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase course create failed:", err);
-          }
+        if (error || !data) {
+          throw new Error(`Supabase course create failed: ${error?.message ?? "No data returned"}`);
         }
+        return {
+          id: data.id,
+          code: data.code,
+          title: data.title,
+          level: data.level,
+          semester: data.semester,
+          lecturerName: data.lecturer_name ?? null,
+          lecturerEmail: data.lecturer_email ?? null,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+        };
       }
 
       const data = ensureDbFile();
@@ -552,41 +534,36 @@ export const db = {
       };
     }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            const updatePayload: any = {};
-            if (args.data.code !== undefined) updatePayload.code = args.data.code.trim().toUpperCase();
-            if (args.data.title !== undefined) updatePayload.title = args.data.title.trim();
-            if (args.data.level !== undefined) updatePayload.level = args.data.level;
-            if (args.data.semester !== undefined) updatePayload.semester = args.data.semester;
-            if (args.data.lecturerName !== undefined) updatePayload.lecturer_name = args.data.lecturerName?.trim() || null;
-            if (args.data.lecturerEmail !== undefined) updatePayload.lecturer_email = args.data.lecturerEmail?.trim() || null;
+        const supabase = getSupabaseAdmin()!;
+        const updatePayload: any = {};
+        if (args.data.code !== undefined) updatePayload.code = args.data.code.trim().toUpperCase();
+        if (args.data.title !== undefined) updatePayload.title = args.data.title.trim();
+        if (args.data.level !== undefined) updatePayload.level = args.data.level;
+        if (args.data.semester !== undefined) updatePayload.semester = args.data.semester;
+        if (args.data.lecturerName !== undefined) updatePayload.lecturer_name = args.data.lecturerName?.trim() || null;
+        if (args.data.lecturerEmail !== undefined) updatePayload.lecturer_email = args.data.lecturerEmail?.trim() || null;
 
-            const { data, error } = await supabase
-              .from("courses")
-              .update(updatePayload)
-              .eq("id", args.where.id)
-              .select()
-              .single();
+        const { data, error } = await supabase
+          .from("courses")
+          .update(updatePayload)
+          .eq("id", args.where.id)
+          .select()
+          .single();
 
-            if (!error && data) {
-              return {
-                id: data.id,
-                code: data.code,
-                title: data.title,
-                level: data.level,
-                semester: data.semester,
-                lecturerName: data.lecturer_name ?? null,
-                lecturerEmail: data.lecturer_email ?? null,
-                createdAt: data.created_at,
-                updatedAt: data.updated_at,
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase course update failed:", err);
-          }
+        if (error || !data) {
+          throw new Error(`Supabase course update failed: ${error?.message ?? "Course not found"}`);
         }
+        return {
+          id: data.id,
+          code: data.code,
+          title: data.title,
+          level: data.level,
+          semester: data.semester,
+          lecturerName: data.lecturer_name ?? null,
+          lecturerEmail: data.lecturer_email ?? null,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+        };
       }
 
       const data = ensureDbFile();
@@ -607,15 +584,12 @@ export const db = {
 
     async delete(args: { where: { id: string } }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            await supabase.from("courses").delete().eq("id", args.where.id);
-            return { id: args.where.id };
-          } catch (err) {
-            console.warn("Supabase course delete failed:", err);
-          }
+        const supabase = getSupabaseAdmin()!;
+        const { error } = await supabase.from("courses").delete().eq("id", args.where.id);
+        if (error) {
+          throw new Error(`Supabase course delete failed: ${error.message}`);
         }
+        return { id: args.where.id };
       }
 
       const data = ensureDbFile();
@@ -634,47 +608,42 @@ export const db = {
       include?: { course?: { select?: { code?: boolean; title?: boolean } } };
     }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            let query = supabase.from("slides").select("*, courses(code, title)");
-            if (args?.where?.courseId) {
-              query = query.eq("course_id", args.where.courseId);
-            }
-            if (args?.orderBy?.week) {
-              query = query.order("week", { ascending: args.orderBy.week === "asc" });
-            } else {
-              query = query.order("created_at", { ascending: false });
-            }
-            if (args?.take) {
-              query = query.limit(args.take);
-            }
-
-            const { data, error } = await query;
-            if (!error && data && data.length > 0) {
-              return data.map((s: any) => ({
-                id: s.id,
-                courseId: s.course_id,
-                title: s.title,
-                week: s.week,
-                fileName: s.file_name,
-                fileType: s.file_type,
-                fileSize: s.file_size,
-                fileSizeBytes: s.file_size_bytes,
-                storagePath: s.storage_path,
-                uploadedById: s.uploaded_by_id,
-                createdAt: new Date(s.created_at),
-                updatedAt: new Date(s.updated_at),
-                course: {
-                  code: s.courses?.code ?? "",
-                  title: s.courses?.title ?? "",
-                },
-              }));
-            }
-          } catch (err) {
-            console.warn("Supabase slide query failed:", err);
-          }
+        const supabase = getSupabaseAdmin()!;
+        let query = supabase.from("slides").select("*, courses(code, title)");
+        if (args?.where?.courseId) {
+          query = query.eq("course_id", args.where.courseId);
         }
+        if (args?.orderBy?.week) {
+          query = query.order("week", { ascending: args.orderBy.week === "asc" });
+        } else {
+          query = query.order("created_at", { ascending: false });
+        }
+        if (args?.take) {
+          query = query.limit(args.take);
+        }
+
+        const { data, error } = await query;
+        if (error) {
+          throw new Error(`Supabase slide query failed: ${error.message}`);
+        }
+        return (data ?? []).map((s: any) => ({
+          id: s.id,
+          courseId: s.course_id,
+          title: s.title,
+          week: s.week,
+          fileName: s.file_name,
+          fileType: s.file_type,
+          fileSize: s.file_size,
+          fileSizeBytes: s.file_size_bytes,
+          storagePath: s.storage_path,
+          uploadedById: s.uploaded_by_id,
+          createdAt: new Date(s.created_at),
+          updatedAt: new Date(s.updated_at),
+          course: {
+            code: s.courses?.code ?? "",
+            title: s.courses?.title ?? "",
+          },
+        }));
       }
 
       const data = ensureDbFile();
@@ -714,46 +683,44 @@ export const db = {
 
     async findUnique(args: { where: { id: string }; include?: { course?: boolean } }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            const { data, error } = await supabase
-              .from("slides")
-              .select("*, courses(*)")
-              .eq("id", args.where.id)
-              .maybeSingle();
+        const supabase = getSupabaseAdmin()!;
+        const { data, error } = await supabase
+          .from("slides")
+          .select("*, courses(*)")
+          .eq("id", args.where.id)
+          .maybeSingle();
 
-            if (!error && data) {
-              return {
-                id: data.id,
-                courseId: data.course_id,
-                title: data.title,
-                week: data.week,
-                fileName: data.file_name,
-                fileType: data.file_type,
-                fileSize: data.file_size,
-                fileSizeBytes: data.file_size_bytes,
-                storagePath: data.storage_path,
-                uploadedById: data.uploaded_by_id,
-                createdAt: new Date(data.created_at),
-                updatedAt: new Date(data.updated_at),
-                course: data.courses
-                  ? {
-                      id: data.courses.id,
-                      code: data.courses.code,
-                      title: data.courses.title,
-                      level: data.courses.level,
-                      semester: data.courses.semester,
-                      createdAt: data.courses.created_at,
-                      updatedAt: data.courses.updated_at,
-                    }
-                  : { id: data.course_id, code: "", title: "", level: 200, semester: 1, createdAt: "", updatedAt: "" },
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase slide findUnique failed:", err);
-          }
+        if (error) {
+          throw new Error(`Supabase slide findUnique failed: ${error.message}`);
         }
+        if (!data) {
+          return null;
+        }
+        return {
+          id: data.id,
+          courseId: data.course_id,
+          title: data.title,
+          week: data.week,
+          fileName: data.file_name,
+          fileType: data.file_type,
+          fileSize: data.file_size,
+          fileSizeBytes: data.file_size_bytes,
+          storagePath: data.storage_path,
+          uploadedById: data.uploaded_by_id,
+          createdAt: new Date(data.created_at),
+          updatedAt: new Date(data.updated_at),
+          course: data.courses
+            ? {
+                id: data.courses.id,
+                code: data.courses.code,
+                title: data.courses.title,
+                level: data.courses.level,
+                semester: data.courses.semester,
+                createdAt: data.courses.created_at,
+                updatedAt: data.courses.updated_at,
+              }
+            : { id: data.course_id, code: "", title: "", level: 200, semester: 1, createdAt: "", updatedAt: "" },
+        };
       }
 
       const data = ensureDbFile();
@@ -771,35 +738,33 @@ export const db = {
 
     async findFirst(args?: { where?: { courseId?: string; week?: number; title?: string } }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            let query = supabase.from("slides").select("*").limit(1);
-            if (args?.where?.courseId) query = query.eq("course_id", args.where.courseId);
-            if (args?.where?.week) query = query.eq("week", args.where.week);
-            if (args?.where?.title) query = query.ilike("title", args.where.title);
+        const supabase = getSupabaseAdmin()!;
+        let query = supabase.from("slides").select("*").limit(1);
+        if (args?.where?.courseId) query = query.eq("course_id", args.where.courseId);
+        if (args?.where?.week) query = query.eq("week", args.where.week);
+        if (args?.where?.title) query = query.ilike("title", args.where.title);
 
-            const { data, error } = await query.maybeSingle();
-            if (!error && data) {
-              return {
-                id: data.id,
-                courseId: data.course_id,
-                title: data.title,
-                week: data.week,
-                fileName: data.file_name,
-                fileType: data.file_type,
-                fileSize: data.file_size,
-                fileSizeBytes: data.file_size_bytes,
-                storagePath: data.storage_path,
-                uploadedById: data.uploaded_by_id,
-                createdAt: new Date(data.created_at),
-                updatedAt: new Date(data.updated_at),
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase findFirst error:", err);
-          }
+        const { data, error } = await query.maybeSingle();
+        if (error) {
+          throw new Error(`Supabase findFirst error: ${error.message}`);
         }
+        if (!data) {
+          return null;
+        }
+        return {
+          id: data.id,
+          courseId: data.course_id,
+          title: data.title,
+          week: data.week,
+          fileName: data.file_name,
+          fileType: data.file_type,
+          fileSize: data.file_size,
+          fileSizeBytes: data.file_size_bytes,
+          storagePath: data.storage_path,
+          uploadedById: data.uploaded_by_id,
+          createdAt: new Date(data.created_at),
+          updatedAt: new Date(data.updated_at),
+        };
       }
 
       const data = ensureDbFile();
@@ -833,45 +798,40 @@ export const db = {
       };
     }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            const { data, error } = await supabase
-              .from("slides")
-              .insert({
-                course_id: args.data.courseId,
-                title: args.data.title,
-                week: args.data.week,
-                file_name: args.data.fileName,
-                file_type: args.data.fileType,
-                file_size: args.data.fileSize,
-                file_size_bytes: args.data.fileSizeBytes,
-                storage_path: args.data.storagePath,
-                uploaded_by_id: args.data.uploadedById,
-              })
-              .select()
-              .single();
+        const supabase = getSupabaseAdmin()!;
+        const { data, error } = await supabase
+          .from("slides")
+          .insert({
+            course_id: args.data.courseId,
+            title: args.data.title,
+            week: args.data.week,
+            file_name: args.data.fileName,
+            file_type: args.data.fileType,
+            file_size: args.data.fileSize,
+            file_size_bytes: args.data.fileSizeBytes,
+            storage_path: args.data.storagePath,
+            uploaded_by_id: args.data.uploadedById,
+          })
+          .select()
+          .single();
 
-            if (!error && data) {
-              return {
-                id: data.id,
-                courseId: data.course_id,
-                title: data.title,
-                week: data.week,
-                fileName: data.file_name,
-                fileType: data.file_type,
-                fileSize: data.file_size,
-                fileSizeBytes: data.file_size_bytes,
-                storagePath: data.storage_path,
-                uploadedById: data.uploaded_by_id,
-                createdAt: new Date(data.created_at),
-                updatedAt: new Date(data.updated_at),
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase slide insert failed:", err);
-          }
+        if (error || !data) {
+          throw new Error(`Supabase slide insert failed: ${error?.message ?? "No data returned"}`);
         }
+        return {
+          id: data.id,
+          courseId: data.course_id,
+          title: data.title,
+          week: data.week,
+          fileName: data.file_name,
+          fileType: data.file_type,
+          fileSize: data.file_size,
+          fileSizeBytes: data.file_size_bytes,
+          storagePath: data.storage_path,
+          uploadedById: data.uploaded_by_id,
+          createdAt: new Date(data.created_at),
+          updatedAt: new Date(data.updated_at),
+        };
       }
 
       const data = ensureDbFile();
@@ -893,43 +853,38 @@ export const db = {
 
     async update(args: { where: { id: string }; data: Partial<DbSlide> }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            const updatePayload: any = {};
-            if (args.data.fileName) updatePayload.file_name = args.data.fileName;
-            if (args.data.fileType) updatePayload.file_type = args.data.fileType;
-            if (args.data.fileSize) updatePayload.file_size = args.data.fileSize;
-            if (args.data.fileSizeBytes) updatePayload.file_size_bytes = args.data.fileSizeBytes;
-            if (args.data.storagePath) updatePayload.storage_path = args.data.storagePath;
+        const supabase = getSupabaseAdmin()!;
+        const updatePayload: any = {};
+        if (args.data.fileName) updatePayload.file_name = args.data.fileName;
+        if (args.data.fileType) updatePayload.file_type = args.data.fileType;
+        if (args.data.fileSize) updatePayload.file_size = args.data.fileSize;
+        if (args.data.fileSizeBytes) updatePayload.file_size_bytes = args.data.fileSizeBytes;
+        if (args.data.storagePath) updatePayload.storage_path = args.data.storagePath;
 
-            const { data, error } = await supabase
-              .from("slides")
-              .update(updatePayload)
-              .eq("id", args.where.id)
-              .select()
-              .single();
+        const { data, error } = await supabase
+          .from("slides")
+          .update(updatePayload)
+          .eq("id", args.where.id)
+          .select()
+          .single();
 
-            if (!error && data) {
-              return {
-                id: data.id,
-                courseId: data.course_id,
-                title: data.title,
-                week: data.week,
-                fileName: data.file_name,
-                fileType: data.file_type,
-                fileSize: data.file_size,
-                fileSizeBytes: data.file_size_bytes,
-                storagePath: data.storage_path,
-                uploadedById: data.uploaded_by_id,
-                createdAt: new Date(data.created_at),
-                updatedAt: new Date(data.updated_at),
-              };
-            }
-          } catch (err) {
-            console.warn("Supabase slide update error:", err);
-          }
+        if (error || !data) {
+          throw new Error(`Supabase slide update error: ${error?.message ?? "Slide not found"}`);
         }
+        return {
+          id: data.id,
+          courseId: data.course_id,
+          title: data.title,
+          week: data.week,
+          fileName: data.file_name,
+          fileType: data.file_type,
+          fileSize: data.file_size,
+          fileSizeBytes: data.file_size_bytes,
+          storagePath: data.storage_path,
+          uploadedById: data.uploaded_by_id,
+          createdAt: new Date(data.created_at),
+          updatedAt: new Date(data.updated_at),
+        };
       }
 
       const data = ensureDbFile();
@@ -951,15 +906,12 @@ export const db = {
 
     async delete(args: { where: { id: string } }) {
       if (isSupabaseConfigured()) {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          try {
-            await supabase.from("slides").delete().eq("id", args.where.id);
-            return { id: args.where.id };
-          } catch (err) {
-            console.warn("Supabase slide delete error:", err);
-          }
+        const supabase = getSupabaseAdmin()!;
+        const { error } = await supabase.from("slides").delete().eq("id", args.where.id);
+        if (error) {
+          throw new Error(`Supabase slide delete error: ${error.message}`);
         }
+        return { id: args.where.id };
       }
 
       const data = ensureDbFile();
