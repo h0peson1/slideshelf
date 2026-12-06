@@ -1,8 +1,8 @@
 import fs from "fs";
 import path from "path";
-import os from "os";
 import bcrypt from "bcryptjs";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabase";
+import { getSupabaseAdmin, isSupabaseConfigured, assertSupabaseConfigured } from "./supabase";
+import { isLocalDemoModeAllowed } from "./env";
 
 export type Role = "STUDENT" | "COURSE_REP";
 
@@ -10,8 +10,9 @@ export type DbUser = {
   id: string;
   name: string;
   email: string;
-  passwordHash: string;
+  passwordHash: string | null;
   role: Role;
+  tokenVersion: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -52,8 +53,8 @@ type DbSchema = {
 const globalForDb = globalThis as unknown as { __slideshelf_db?: DbSchema };
 
 function getDbDir(): string {
-  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    return path.join(os.tmpdir(), "slideshelf_storage");
+  if (isLocalDemoModeAllowed() && process.env.SLIDESHELF_LOCAL_STORAGE_DIR) {
+    return process.env.SLIDESHELF_LOCAL_STORAGE_DIR;
   }
   return path.join(process.cwd(), "storage");
 }
@@ -73,6 +74,7 @@ function getInitialSchema(): DbSchema {
       email: "rep@university.edu",
       passwordHash: defaultHash,
       role: "COURSE_REP",
+      tokenVersion: 1,
       createdAt: now,
       updatedAt: now,
     },
@@ -82,6 +84,7 @@ function getInitialSchema(): DbSchema {
       email: "student@university.edu",
       passwordHash: defaultHash,
       role: "STUDENT",
+      tokenVersion: 1,
       createdAt: now,
       updatedAt: now,
     },
@@ -207,6 +210,13 @@ function getInitialSchema(): DbSchema {
 }
 
 function ensureDbFile(): DbSchema {
+  if (!isLocalDemoModeAllowed()) {
+    assertSupabaseConfigured();
+    throw new Error(
+      "Server configuration error: Local fallback database is disabled outside explicit local development mode.",
+    );
+  }
+
   // 1. In-memory singleton hit
   if (globalForDb.__slideshelf_db) {
     return globalForDb.__slideshelf_db;
@@ -217,56 +227,57 @@ function ensureDbFile(): DbSchema {
 
   // 2. Best-effort read from disk
   try {
-    if (fs.existsSync(dbFile)) {
-      const data = fs.readFileSync(dbFile, "utf-8");
+    if (fs.existsSync(/*turbopackIgnore: true*/ dbFile)) {
+      const data = fs.readFileSync(/*turbopackIgnore: true*/ dbFile, "utf-8");
       const parsed = JSON.parse(data);
       if (parsed && Array.isArray(parsed.courses) && Array.isArray(parsed.slides)) {
         globalForDb.__slideshelf_db = parsed;
         return parsed;
       }
     }
-  } catch (err) {
+  } catch {
     // Disk read failed, continue to fallback
   }
 
-  // 3. Initialize fresh schema
+  // 3. Initialize fresh local dev schema
   const initialSchema = getInitialSchema();
   globalForDb.__slideshelf_db = initialSchema;
 
-  // 4. Best-effort write to disk (only in non-Vercel local development)
-  if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    try {
-      if (!fs.existsSync(dbDir)) {
-        fs.mkdirSync(dbDir, { recursive: true });
-      }
-      fs.writeFileSync(dbFile, JSON.stringify(initialSchema, null, 2), "utf-8");
-    } catch {
-      // Local disk write failure is harmless
+  // 4. Write to local disk
+  try {
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dbDir)) {
+      fs.mkdirSync(/*turbopackIgnore: true*/ dbDir, { recursive: true });
     }
+    fs.writeFileSync(/*turbopackIgnore: true*/ dbFile, JSON.stringify(initialSchema, null, 2), "utf-8");
+  } catch {
+    // Local disk write failure is harmless
   }
 
   return initialSchema;
 }
 
 function saveDb(schema: DbSchema) {
+  if (!isLocalDemoModeAllowed()) {
+    throw new Error(
+      "Server configuration error: Local fallback database is disabled.",
+    );
+  }
   globalForDb.__slideshelf_db = schema;
-  if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    try {
-      const dbDir = getDbDir();
-      const dbFile = getDbFile();
-      if (!fs.existsSync(dbDir)) {
-        fs.mkdirSync(dbDir, { recursive: true });
-      }
-      fs.writeFileSync(dbFile, JSON.stringify(schema, null, 2), "utf-8");
-    } catch {
-      // Safe fallback in memory
+  try {
+    const dbDir = getDbDir();
+    const dbFile = getDbFile();
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dbDir)) {
+      fs.mkdirSync(/*turbopackIgnore: true*/ dbDir, { recursive: true });
     }
+    fs.writeFileSync(/*turbopackIgnore: true*/ dbFile, JSON.stringify(schema, null, 2), "utf-8");
+  } catch {
+    // Safe fallback in memory
   }
 }
 
 export const db = {
   user: {
-    async findUnique(args: { where: { email?: string; id?: string } }) {
+    async findUnique(args: { where: { email?: string; id?: string } }): Promise<DbUser | null> {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
         let query = supabase.from("users").select("*");
@@ -288,30 +299,31 @@ export const db = {
           email: data.email,
           passwordHash: data.password_hash,
           role: data.role as Role,
+          tokenVersion: typeof data.token_version === "number" ? data.token_version : 1,
           createdAt: data.created_at,
           updatedAt: data.updated_at,
         };
       }
 
       const data = ensureDbFile();
-      return (
+      const found =
         data.users.find(
           (u) =>
             (args.where.email && u.email.toLowerCase() === args.where.email.toLowerCase()) ||
             (args.where.id && u.id === args.where.id),
-        ) ?? null
-      );
+        ) ?? null;
+      return found ? { ...found, tokenVersion: found.tokenVersion ?? 1 } : null;
     },
 
     async create(args: {
-      data: { id?: string; name: string; email: string; passwordHash: string; role: Role };
-    }) {
+      data: { id?: string; name: string; email: string; passwordHash?: string | null; role: Role };
+    }): Promise<DbUser> {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
-        const insertPayload: Record<string, string> = {
+        const insertPayload: Record<string, string | null> = {
           name: args.data.name,
           email: args.data.email.toLowerCase(),
-          password_hash: args.data.passwordHash,
+          password_hash: args.data.passwordHash ?? null,
           role: args.data.role,
         };
         if (args.data.id) {
@@ -332,6 +344,7 @@ export const db = {
           email: data.email,
           passwordHash: data.password_hash,
           role: data.role as Role,
+          tokenVersion: typeof data.token_version === "number" ? data.token_version : 1,
           createdAt: data.created_at,
           updatedAt: data.updated_at,
         };
@@ -340,14 +353,95 @@ export const db = {
       const data = ensureDbFile();
       const now = new Date().toISOString();
       const newUser: DbUser = {
-        id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        ...args.data,
+        id: args.data.id || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        name: args.data.name,
+        email: args.data.email,
+        passwordHash: args.data.passwordHash ?? null,
+        role: args.data.role,
+        tokenVersion: 1,
         createdAt: now,
         updatedAt: now,
       };
       data.users.push(newUser);
       saveDb(data);
       return newUser;
+    },
+
+    async incrementTokenVersion(userId: string): Promise<number> {
+      if (isSupabaseConfigured()) {
+        const supabase = getSupabaseAdmin()!;
+        const current = await this.findUnique({ where: { id: userId } });
+        if (!current) return 1;
+        const nextVersion = (current.tokenVersion ?? 1) + 1;
+        const { error } = await supabase
+          .from("users")
+          .update({ token_version: nextVersion })
+          .eq("id", userId);
+        if (error) {
+          // Graceful warning if token_version migration is not yet applied
+          console.warn("Could not increment token_version:", error.message);
+          return current.tokenVersion ?? 1;
+        }
+        return nextVersion;
+      }
+
+      const data = ensureDbFile();
+      const user = data.users.find((u) => u.id === userId);
+      if (!user) return 1;
+      user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+      user.updatedAt = new Date().toISOString();
+      saveDb(data);
+      return user.tokenVersion;
+    },
+
+    async updateRole(userId: string, role: Role): Promise<DbUser> {
+      if (isSupabaseConfigured()) {
+        const supabase = getSupabaseAdmin()!;
+        const current = await this.findUnique({ where: { id: userId } });
+        if (!current) {
+          throw new Error("User not found");
+        }
+        const nextVersion = (current.tokenVersion ?? 1) + 1;
+        const { data, error } = await supabase
+          .from("users")
+          .update({ role, token_version: nextVersion })
+          .eq("id", userId)
+          .select()
+          .single();
+
+        if (error || !data) {
+          throw new Error(`Supabase user role update failed: ${error?.message ?? "No data"}`);
+        }
+
+        // Keep Supabase Auth app_metadata consistent if the auth user exists
+        try {
+          await supabase.auth.admin.updateUserById(userId, {
+            app_metadata: { role },
+          });
+        } catch {
+          // Non-fatal if user ID is a legacy usr_* ID rather than an auth.users UUID
+        }
+
+        return {
+          id: data.id,
+          name: data.name,
+          email: data.email,
+          passwordHash: data.password_hash,
+          role: data.role as Role,
+          tokenVersion: typeof data.token_version === "number" ? data.token_version : nextVersion,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+        };
+      }
+
+      const data = ensureDbFile();
+      const user = data.users.find((u) => u.id === userId);
+      if (!user) throw new Error("User not found");
+      user.role = role;
+      user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+      user.updatedAt = new Date().toISOString();
+      saveDb(data);
+      return user;
     },
   },
 
@@ -372,7 +466,18 @@ export const db = {
         if (error) {
           throw new Error(`Supabase course query failed: ${error.message}`);
         }
-        return (data ?? []).map((c: any) => ({
+        return (data ?? []).map((c: {
+          id: string;
+          code: string;
+          title: string;
+          level: number;
+          semester: number;
+          lecturer_name?: string | null;
+          lecturer_email?: string | null;
+          created_at: string;
+          updated_at: string;
+          slides?: Array<{ count?: number }>;
+        }) => ({
           id: c.id,
           code: c.code,
           title: c.title,
@@ -535,7 +640,7 @@ export const db = {
     }) {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
-        const updatePayload: any = {};
+        const updatePayload: Record<string, string | number | null> = {};
         if (args.data.code !== undefined) updatePayload.code = args.data.code.trim().toUpperCase();
         if (args.data.title !== undefined) updatePayload.title = args.data.title.trim();
         if (args.data.level !== undefined) updatePayload.level = args.data.level;
@@ -626,7 +731,21 @@ export const db = {
         if (error) {
           throw new Error(`Supabase slide query failed: ${error.message}`);
         }
-        return (data ?? []).map((s: any) => ({
+        return (data ?? []).map((s: {
+          id: string;
+          course_id: string;
+          title: string;
+          week: number;
+          file_name: string;
+          file_type: string;
+          file_size: string;
+          file_size_bytes: number;
+          storage_path: string;
+          uploaded_by_id: string;
+          created_at: string;
+          updated_at: string;
+          courses?: { code?: string; title?: string } | null;
+        }) => ({
           id: s.id,
           courseId: s.course_id,
           title: s.title,
@@ -854,7 +973,7 @@ export const db = {
     async update(args: { where: { id: string }; data: Partial<DbSlide> }) {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
-        const updatePayload: any = {};
+        const updatePayload: Record<string, string | number> = {};
         if (args.data.fileName) updatePayload.file_name = args.data.fileName;
         if (args.data.fileType) updatePayload.file_type = args.data.fileType;
         if (args.data.fileSize) updatePayload.file_size = args.data.fileSize;

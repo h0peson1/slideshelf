@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth";
+import { deleteSlideFile } from "@/lib/storage";
 
 export type CourseWithCount = {
   id: string;
@@ -15,14 +17,70 @@ export type CourseWithCount = {
   slideCount: number;
 };
 
+const VALID_LEVELS = [100, 200, 300, 400] as const;
+
+const courseCreateSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(2, "Course code must be at least 2 characters.")
+    .max(24, "Course code must be at most 24 characters.")
+    .regex(
+      /^[A-Za-z0-9 _-]+$/,
+      "Course code may only contain letters, numbers, spaces, hyphens, and underscores.",
+    ),
+  title: z
+    .string()
+    .trim()
+    .min(2, "Course title must be at least 2 characters.")
+    .max(160, "Course title must be at most 160 characters."),
+  level: z.coerce
+    .number()
+    .int()
+    .refine(
+      (n): n is (typeof VALID_LEVELS)[number] =>
+        (VALID_LEVELS as readonly number[]).includes(n),
+      "Level must be 100, 200, 300, or 400.",
+    ),
+  semester: z.coerce
+    .number()
+    .int()
+    .refine((n) => n === 1 || n === 2, "Semester must be 1 or 2."),
+  lecturerName: z
+    .string()
+    .trim()
+    .max(120, "Lecturer name must be at most 120 characters.")
+    .optional(),
+  lecturerEmail: z
+    .string()
+    .trim()
+    .max(254, "Lecturer email is too long.")
+    .refine(
+      (val) => val === "" || z.string().email().safeParse(val).success,
+      "Please enter a valid lecturer email address.",
+    )
+    .optional(),
+});
+
+const courseUpdateSchema = courseCreateSchema.partial();
+
+const idSchema = z.string().trim().min(1).max(128);
+
 /**
  * Retrieves courses filtered by level and semester with slide counts
  */
-export async function getCourses(level?: number, semester?: number): Promise<CourseWithCount[]> {
+export async function getCourses(
+  level?: number,
+  semester?: number,
+): Promise<CourseWithCount[]> {
   try {
     const whereClause: { level?: number; semester?: number } = {};
-    if (level !== undefined) whereClause.level = level;
-    if (semester !== undefined) whereClause.semester = semester;
+    if (level !== undefined && (VALID_LEVELS as readonly number[]).includes(level)) {
+      whereClause.level = level;
+    }
+    if (semester !== undefined && (semester === 1 || semester === 2)) {
+      whereClause.semester = semester;
+    }
 
     const courses = await db.course.findMany({
       where: whereClause,
@@ -53,10 +111,15 @@ export async function getCourses(level?: number, semester?: number): Promise<Cou
 /**
  * Retrieves a single course by its unique ID
  */
-export async function getCourseById(courseId: string): Promise<CourseWithCount | null> {
+export async function getCourseById(
+  courseId: string,
+): Promise<CourseWithCount | null> {
+  const validId = idSchema.safeParse(courseId);
+  if (!validId.success) return null;
+
   try {
     const course = await db.course.findUnique({
-      where: { id: courseId },
+      where: { id: validId.data },
       include: {
         _count: {
           select: { slides: true },
@@ -95,15 +158,22 @@ export async function addCourse(data: {
 }) {
   const session = await getSession();
   if (!session || session.role !== "COURSE_REP") {
-    return { success: false, error: "Unauthorized: Course Representative login required." };
+    return {
+      success: false,
+      error: "Unauthorized: Course Representative login required.",
+    };
   }
 
-  const code = data.code.trim().toUpperCase();
-  const title = data.title.trim();
-
-  if (!code || !title) {
-    return { success: false, error: "Course code and title are required." };
+  const parsed = courseCreateSchema.safeParse(data);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message || "Invalid course input.",
+    };
   }
+
+  const code = parsed.data.code.toUpperCase();
+  const title = parsed.data.title;
 
   try {
     const existing = await db.course.findUnique({
@@ -118,10 +188,10 @@ export async function addCourse(data: {
       data: {
         code,
         title,
-        level: data.level || 200,
-        semester: data.semester || 1,
-        lecturerName: data.lecturerName?.trim() || null,
-        lecturerEmail: data.lecturerEmail?.trim() || null,
+        level: parsed.data.level,
+        semester: parsed.data.semester,
+        lecturerName: parsed.data.lecturerName || null,
+        lecturerEmail: parsed.data.lecturerEmail || null,
       },
     });
 
@@ -152,44 +222,69 @@ export async function updateCourse(
 ) {
   const session = await getSession();
   if (!session || session.role !== "COURSE_REP") {
-    return { success: false, error: "Unauthorized: Course Representative login required." };
+    return {
+      success: false,
+      error: "Unauthorized: Course Representative login required.",
+    };
+  }
+
+  const validId = idSchema.safeParse(courseId);
+  if (!validId.success) {
+    return { success: false, error: "Invalid course identifier." };
+  }
+
+  const parsed = courseUpdateSchema.safeParse(data);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message || "Invalid course update input.",
+    };
   }
 
   try {
     const existing = await db.course.findUnique({
-      where: { id: courseId },
+      where: { id: validId.data },
     });
 
     if (!existing) {
       return { success: false, error: "Course not found." };
     }
 
-    // Check if new code conflicts with another course
-    if (data.code && data.code.trim().toUpperCase() !== existing.code.toUpperCase()) {
+    const normalizedCode = parsed.data.code?.toUpperCase();
+    if (normalizedCode && normalizedCode !== existing.code.toUpperCase()) {
       const conflict = await db.course.findUnique({
-        where: { code: data.code.trim().toUpperCase() },
+        where: { code: normalizedCode },
       });
-      if (conflict && conflict.id !== courseId) {
-        return { success: false, error: `Course code '${data.code.trim().toUpperCase()}' is already in use.` };
+      if (conflict && conflict.id !== validId.data) {
+        return {
+          success: false,
+          error: `Course code '${normalizedCode}' is already in use.`,
+        };
       }
     }
 
     const updated = await db.course.update({
-      where: { id: courseId },
+      where: { id: validId.data },
       data: {
-        code: data.code ? data.code.trim().toUpperCase() : undefined,
-        title: data.title ? data.title.trim() : undefined,
-        level: data.level !== undefined ? data.level : undefined,
-        semester: data.semester !== undefined ? data.semester : undefined,
-        lecturerName: data.lecturerName !== undefined ? data.lecturerName.trim() || null : undefined,
-        lecturerEmail: data.lecturerEmail !== undefined ? data.lecturerEmail.trim() || null : undefined,
+        code: normalizedCode,
+        title: parsed.data.title,
+        level: parsed.data.level,
+        semester: parsed.data.semester,
+        lecturerName:
+          parsed.data.lecturerName !== undefined
+            ? parsed.data.lecturerName || null
+            : undefined,
+        lecturerEmail:
+          parsed.data.lecturerEmail !== undefined
+            ? parsed.data.lecturerEmail || null
+            : undefined,
       },
     });
 
     revalidatePath("/rep");
     revalidatePath("/rep/courses");
     revalidatePath("/student");
-    revalidatePath(`/student/courses/${courseId}`);
+    revalidatePath(`/student/courses/${validId.data}`);
 
     return { success: true, course: updated };
   } catch (error) {
@@ -199,18 +294,41 @@ export async function updateCourse(
 }
 
 /**
- * Removes a course and cascaded slides (Course Rep only)
+ * Removes a course, cascaded slides, and associated storage files (Course Rep only)
  */
 export async function deleteCourse(courseId: string) {
   const session = await getSession();
   if (!session || session.role !== "COURSE_REP") {
-    return { success: false, error: "Unauthorized: Course Representative login required." };
+    return {
+      success: false,
+      error: "Unauthorized: Course Representative login required.",
+    };
+  }
+
+  const validId = idSchema.safeParse(courseId);
+  if (!validId.success) {
+    return { success: false, error: "Invalid course identifier." };
   }
 
   try {
-    await db.course.delete({
-      where: { id: courseId },
+    const existing = await db.course.findUnique({
+      where: { id: validId.data },
     });
+    if (!existing) {
+      return { success: false, error: "Course not found." };
+    }
+
+    const courseSlides = await db.slide.findMany({
+      where: { courseId: validId.data },
+    });
+
+    await db.course.delete({
+      where: { id: validId.data },
+    });
+
+    await Promise.allSettled(
+      courseSlides.map((slide) => deleteSlideFile(slide.storagePath)),
+    );
 
     revalidatePath("/rep");
     revalidatePath("/rep/courses");

@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { SiteHeader } from "@/components/SiteHeader";
-import { getCourseById } from "@/app/actions/courses";
-import { getSlidesForCourse } from "@/app/actions/slides";
+import { getCourseById, type CourseWithCount } from "@/app/actions/courses";
+import { getSlidesForCourse, type SlideItem } from "@/app/actions/slides";
 import { getSession } from "@/lib/auth";
 import { SlideActionButtons } from "./SlideActionButtons";
 
@@ -12,7 +12,7 @@ type PageProps = {
 
 export default async function CourseSlidesPage({ params }: PageProps) {
   const { courseId } = await params;
-  let course: any = null;
+  let course: CourseWithCount | null = null;
   try {
     course = await getCourseById(courseId);
   } catch (err) {
@@ -20,7 +20,7 @@ export default async function CourseSlidesPage({ params }: PageProps) {
   }
   if (!course) notFound();
 
-  let courseSlides: any[] = [];
+  let courseSlides: SlideItem[] = [];
   try {
     courseSlides = await getSlidesForCourse(courseId);
   } catch (err) {

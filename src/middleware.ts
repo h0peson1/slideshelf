@@ -1,25 +1,25 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { jwtVerify } from "jose";
-
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.AUTH_SECRET || "slideshelf-default-secret-fallback-minimum-32-chars-long",
-);
+import { getAuthSecretBytes } from "./lib/env";
+import { sanitizeRedirectPath } from "./lib/redirect";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "./lib/session-token";
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const sessionCookie = request.cookies.get("slideshelf_session")?.value;
+  const sessionCookie = request.cookies.get(SESSION_COOKIE_NAME)?.value;
 
   let sessionUser: { id: string; role: "STUDENT" | "COURSE_REP" } | null = null;
   if (sessionCookie) {
     try {
-      const { payload } = await jwtVerify(sessionCookie, JWT_SECRET);
-      sessionUser = {
-        id: payload.id as string,
-        role: payload.role as "STUDENT" | "COURSE_REP",
-      };
-    } catch {
-      sessionUser = null;
+      const verified = await verifySessionToken(sessionCookie);
+      if (verified) {
+        sessionUser = { id: verified.id, role: verified.role };
+      }
+    } catch (error) {
+      console.error("Middleware auth configuration error:", error);
+      return new NextResponse("Server authentication configuration error.", {
+        status: 500,
+      });
     }
   }
 
@@ -30,9 +30,19 @@ export async function middleware(request: NextRequest) {
 
   // Course Rep Desk Protection (Admin only)
   if (pathname.startsWith("/rep")) {
+    try {
+      // Fail closed if AUTH_SECRET is missing or weak, even when unauthenticated
+      getAuthSecretBytes();
+    } catch (error) {
+      console.error("Middleware auth configuration error:", error);
+      return new NextResponse("Server authentication configuration error.", {
+        status: 500,
+      });
+    }
+
     if (!sessionUser || sessionUser.role !== "COURSE_REP") {
       const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("from", pathname);
+      loginUrl.searchParams.set("from", sanitizeRedirectPath(pathname, "/rep"));
       return NextResponse.redirect(loginUrl);
     }
   }
@@ -43,4 +53,3 @@ export async function middleware(request: NextRequest) {
 export const config = {
   matcher: ["/login", "/rep/:path*"],
 };
-

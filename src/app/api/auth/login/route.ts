@@ -1,29 +1,71 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { db } from "@/lib/db";
-import { verifyPassword, createSession, UserRole } from "@/lib/auth";
+import { verifyPassword, createSession, type UserRole } from "@/lib/auth";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
+import { getAuthSecretBytes, isLocalDemoModeAllowed } from "@/lib/env";
+import {
+  checkLoginRateLimit,
+  extractClientIp,
+  resetLoginRateLimit,
+} from "@/lib/rate-limit";
+
+const loginBodySchema = z.object({
+  email: z.string().trim().email("Please enter a valid email address.").max(254),
+  password: z.string().min(1, "Password is required.").max(256),
+  role: z.enum(["rep", "student"]).optional(),
+});
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { email, password, role } = body;
+    // Fail securely if AUTH_SECRET is missing or weak
+    getAuthSecretBytes();
 
-    if (!email || !password) {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid request payload." },
+        { status: 400 },
+      );
+    }
+
+    const parsed = loginBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
         { error: "Email and password are required." },
         { status: 400 },
       );
     }
 
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const requestedRole = role === "rep" ? "COURSE_REP" : "STUDENT";
+    const normalizedEmail = parsed.data.email.toLowerCase();
+    const password = parsed.data.password;
+    const requestedRole: UserRole =
+      parsed.data.role === "student" ? "STUDENT" : "COURSE_REP";
+
+    // Enforce IP + account rate limiting before verifying credentials
+    const clientIp = extractClientIp(request.headers);
+    const rateLimit = await checkLoginRateLimit(clientIp, normalizedEmail);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many login attempts. Please try again later." },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(rateLimit.retryAfterSeconds),
+          },
+        },
+      );
+    }
 
     if (isSupabaseConfigured()) {
       const supabase = getSupabaseAdmin()!;
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email: normalizedEmail,
-        password: String(password),
-      });
+      const { data: authData, error: authError } =
+        await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password,
+        });
 
       if (authError || !authData.user) {
         if (authError?.code === "email_not_confirmed") {
@@ -39,17 +81,34 @@ export async function POST(request: NextRequest) {
       }
 
       const authUser = authData.user;
-      const appRole = authUser.app_metadata?.role as UserRole | undefined;
       let user = await db.user.findUnique({
         where: { email: normalizedEmail },
       });
 
-      const effectiveRole: UserRole | null =
-        appRole === "COURSE_REP" || user?.role === "COURSE_REP"
-          ? "COURSE_REP"
-          : appRole === "STUDENT" || user?.role === "STUDENT"
-            ? "STUDENT"
-            : null;
+      // Authoritative role source: public.users.role once a record exists.
+      // A brand-new Supabase Auth user may bootstrap only if app_metadata.role === "COURSE_REP".
+      let effectiveRole: UserRole | null = null;
+      if (user) {
+        effectiveRole = user.role;
+
+        // Keep auth.users app_metadata synchronized with authoritative public.users.role
+        if (authUser.app_metadata?.role !== effectiveRole) {
+          try {
+            await supabase.auth.admin.updateUserById(authUser.id, {
+              app_metadata: {
+                ...(authUser.app_metadata ?? {}),
+                role: effectiveRole,
+              },
+            });
+          } catch {
+            // Non-fatal sync failure
+          }
+        }
+      } else if (authUser.app_metadata?.role === "COURSE_REP") {
+        effectiveRole = "COURSE_REP";
+      } else if (authUser.app_metadata?.role === "STUDENT") {
+        effectiveRole = "STUDENT";
+      }
 
       if (!effectiveRole) {
         return NextResponse.json(
@@ -61,11 +120,18 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      if (role && effectiveRole !== requestedRole) {
+      if (parsed.data.role && effectiveRole !== requestedRole) {
         return NextResponse.json(
           {
             error: `This account is registered as ${effectiveRole === "COURSE_REP" ? "Course Rep" : "Student"}. Please switch tabs.`,
           },
+          { status: 403 },
+        );
+      }
+
+      if (effectiveRole !== "COURSE_REP") {
+        return NextResponse.json(
+          { error: "Access denied: Course Representative role required." },
           { status: 403 },
         );
       }
@@ -82,20 +148,22 @@ export async function POST(request: NextRequest) {
             id: authUser.id,
             name: displayName,
             email: normalizedEmail,
-            passwordHash: "!supabase-auth",
+            passwordHash: null,
             role: effectiveRole,
           },
         });
       }
+
+      await resetLoginRateLimit(normalizedEmail);
 
       await createSession({
         id: user.id,
         name: user.name,
         email: user.email,
         role: effectiveRole,
+        tokenVersion: user.tokenVersion ?? 1,
       });
 
-      const destination = effectiveRole === "COURSE_REP" ? "/rep" : "/student";
       return NextResponse.json({
         success: true,
         user: {
@@ -104,8 +172,18 @@ export async function POST(request: NextRequest) {
           email: user.email,
           role: effectiveRole,
         },
-        destination,
+        destination: "/rep",
       });
+    }
+
+    if (!isLocalDemoModeAllowed()) {
+      console.error(
+        "Login blocked: Supabase is not configured outside local development mode.",
+      );
+      return NextResponse.json(
+        { error: "Authentication service is not configured." },
+        { status: 503 },
+      );
     }
 
     const user = await db.user.findUnique({
@@ -119,7 +197,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const passwordValid = await verifyPassword(password, user.passwordHash);
+    const passwordValid = user.passwordHash
+      ? await verifyPassword(password, user.passwordHash)
+      : false;
     if (!passwordValid) {
       return NextResponse.json(
         { error: "Invalid email or password." },
@@ -127,8 +207,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // If a specific role was chosen in the UI, verify compatibility
-    if (role && user.role !== requestedRole) {
+    if (parsed.data.role && user.role !== requestedRole) {
       return NextResponse.json(
         {
           error: `This account is registered as ${user.role === "COURSE_REP" ? "Course Rep" : "Student"}. Please switch tabs.`,
@@ -137,14 +216,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (user.role !== "COURSE_REP") {
+      return NextResponse.json(
+        { error: "Access denied: Course Representative role required." },
+        { status: 403 },
+      );
+    }
+
+    await resetLoginRateLimit(normalizedEmail);
+
     await createSession({
       id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role as UserRole,
+      role: user.role,
+      tokenVersion: user.tokenVersion ?? 1,
     });
 
-    const destination = user.role === "COURSE_REP" ? "/rep" : "/student";
     return NextResponse.json({
       success: true,
       user: {
@@ -153,7 +241,7 @@ export async function POST(request: NextRequest) {
         email: user.email,
         role: user.role,
       },
-      destination,
+      destination: "/rep",
     });
   } catch (error) {
     console.error("Login API error:", error);
