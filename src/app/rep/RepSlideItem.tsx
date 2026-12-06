@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { deleteSlide, replaceSlideFile, getSlideSignedUrl } from "@/app/actions/slides";
+import { deleteSlide, replaceSlideFile } from "@/app/actions/slides";
 
 type SlideData = {
   id: string;
@@ -67,17 +67,12 @@ export function RepSlideItem({ slide }: { slide: SlideData }) {
     }
   }
 
-  async function handleOpen() {
-    try {
-      const res = await getSlideSignedUrl(slide.id, "view");
-      if (res.success && res.url) {
-        window.open(res.url, "_blank", "noopener,noreferrer");
-      } else {
-        alert(res.error || "Failed to open slide.");
-      }
-    } catch {
-      alert("Error opening slide.");
-    }
+  function handleOpen() {
+    window.open(
+      `/api/slides/open?id=${encodeURIComponent(slide.id)}&mode=view`,
+      "_blank",
+      "noopener,noreferrer",
+    );
   }
 
   return (

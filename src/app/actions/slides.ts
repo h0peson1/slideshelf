@@ -8,7 +8,6 @@ import {
   validateSlideFile,
   uploadSlideFile,
   deleteSlideFile,
-  getSignedSlideUrl,
 } from "@/lib/storage";
 
 export type SlideItem = {
@@ -355,7 +354,7 @@ export async function replaceSlideFile(slideId: string, formData: FormData) {
 }
 
 /**
- * Generates a signed temporary URL for viewing or downloading a slide (public student access)
+ * Returns the internal SlideShelf endpoint path for viewing or downloading a slide (public student access).
  */
 export async function getSlideSignedUrl(
   slideId: string,
@@ -376,18 +375,9 @@ export async function getSlideSignedUrl(
     return { success: false, error: "Slide not found." };
   }
 
-  try {
-    const url = await getSignedSlideUrl(
-      slide.storagePath,
-      slide.fileName,
-      safeMode,
-    );
-    return { success: true, url, fileName: slide.fileName };
-  } catch (error) {
-    console.error("Signed URL generation error:", error);
-    return {
-      success: false,
-      error: "Could not generate secure slide access link.",
-    };
-  }
+  return {
+    success: true,
+    url: `/api/slides/open?id=${encodeURIComponent(slide.id)}&mode=${safeMode}`,
+    fileName: slide.fileName,
+  };
 }

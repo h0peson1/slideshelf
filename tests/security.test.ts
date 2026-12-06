@@ -23,6 +23,7 @@ import { assertSupabaseConfigured, isSupabaseConfigured } from "@/lib/supabase";
 import { db } from "@/lib/db";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { GET as serveGet } from "@/app/api/storage/serve/route";
+import { GET as openSlideGet } from "@/app/api/slides/open/route";
 import { middleware } from "@/middleware";
 import { addCourse, updateCourse, deleteCourse } from "@/app/actions/courses";
 import {
@@ -342,10 +343,28 @@ describe("SlideShelf Security Hardening Suite", () => {
     assert.ok(seededSlides.length > 0);
     const slideId = seededSlides[0].id;
 
-    // Scenario 1: Unauthenticated student can open/download a public slide
+    // Scenario 1: Unauthenticated student can open/download a public slide via /api/slides/open
     const publicLink = await getSlideSignedUrl(slideId, "view");
     assert.equal(publicLink.success, true);
-    assert.ok(publicLink.url);
+    assert.equal(publicLink.url, `/api/slides/open?id=${encodeURIComponent(slideId)}&mode=view`);
+
+    const openRes = await openSlideGet(
+      new NextRequest(`http://localhost:3000/api/slides/open?id=${encodeURIComponent(slideId)}`),
+    );
+    assert.equal(openRes.status, 302);
+    assert.equal(openRes.headers.get("Cache-Control"), "no-store");
+    const redirectLocation = openRes.headers.get("Location") ?? "";
+    assert.ok(redirectLocation.includes("/api/storage/serve?token="));
+
+    const badOpenRes = await openSlideGet(
+      new NextRequest("http://localhost:3000/api/slides/open?id=../bad"),
+    );
+    assert.equal(badOpenRes.status, 400);
+
+    const missingOpenRes = await openSlideGet(
+      new NextRequest("http://localhost:3000/api/slides/open?id=nonexistent_slide_id"),
+    );
+    assert.equal(missingOpenRes.status, 404);
 
     // Scenario 2: Student session cannot upload a slide
     const studentToken = await signSessionJwt({
