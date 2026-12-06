@@ -460,7 +460,18 @@ export const db = {
         if (error) {
           throw new Error(`Supabase course query failed: ${error.message}`);
         }
-        return (data ?? []).map((c: any) => ({
+        return (data ?? []).map((c: {
+          id: string;
+          code: string;
+          title: string;
+          level: number;
+          semester: number;
+          lecturer_name?: string | null;
+          lecturer_email?: string | null;
+          created_at: string;
+          updated_at: string;
+          slides?: Array<{ count?: number }>;
+        }) => ({
           id: c.id,
           code: c.code,
           title: c.title,
@@ -623,7 +634,7 @@ export const db = {
     }) {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
-        const updatePayload: any = {};
+        const updatePayload: Record<string, string | number | null> = {};
         if (args.data.code !== undefined) updatePayload.code = args.data.code.trim().toUpperCase();
         if (args.data.title !== undefined) updatePayload.title = args.data.title.trim();
         if (args.data.level !== undefined) updatePayload.level = args.data.level;
@@ -714,7 +725,21 @@ export const db = {
         if (error) {
           throw new Error(`Supabase slide query failed: ${error.message}`);
         }
-        return (data ?? []).map((s: any) => ({
+        return (data ?? []).map((s: {
+          id: string;
+          course_id: string;
+          title: string;
+          week: number;
+          file_name: string;
+          file_type: string;
+          file_size: string;
+          file_size_bytes: number;
+          storage_path: string;
+          uploaded_by_id: string;
+          created_at: string;
+          updated_at: string;
+          courses?: { code?: string; title?: string } | null;
+        }) => ({
           id: s.id,
           courseId: s.course_id,
           title: s.title,
@@ -942,7 +967,7 @@ export const db = {
     async update(args: { where: { id: string }; data: Partial<DbSlide> }) {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
-        const updatePayload: any = {};
+        const updatePayload: Record<string, string | number> = {};
         if (args.data.fileName) updatePayload.file_name = args.data.fileName;
         if (args.data.fileType) updatePayload.file_type = args.data.fileType;
         if (args.data.fileSize) updatePayload.file_size = args.data.fileSize;

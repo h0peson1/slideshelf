@@ -1,10 +1,10 @@
 import { SiteHeader } from "@/components/SiteHeader";
-import { getCourses } from "@/app/actions/courses";
+import { getCourses, type CourseWithCount } from "@/app/actions/courses";
 import { getSession } from "@/lib/auth";
 import { StudentShelfView } from "./StudentShelfView";
 
 export default async function StudentBrowsePage() {
-  let initialCourses: any[] = [];
+  let initialCourses: CourseWithCount[] = [];
   try {
     initialCourses = await getCourses();
   } catch (err) {
