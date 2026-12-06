@@ -1,12 +1,12 @@
 import path from "path";
 import fs from "fs/promises";
-import os from "os";
 import { SignJWT, jwtVerify } from "jose";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabase";
+import { getSupabaseAdmin, isSupabaseConfigured, assertSupabaseConfigured } from "./supabase";
+import { getStorageTokenSecretBytes, isLocalDemoModeAllowed } from "./env";
 
 export function getStorageBaseDir(): string {
-  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    return path.join(os.tmpdir(), "slideshelf_storage");
+  if (!isLocalDemoModeAllowed()) {
+    throw new Error("Local storage is disabled outside explicit local development mode.");
   }
   return path.join(process.cwd(), "storage");
 }
@@ -38,10 +38,8 @@ const ALLOWED_MIME_TYPES = [
   "application/octet-stream", // Some browsers send octet-stream for pptx
 ];
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
-
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.AUTH_SECRET || "slideshelf-storage-token-secret-fallback-minimum-32-chars",
-);
+const STORAGE_TOKEN_ISSUER = "slideshelf";
+const STORAGE_TOKEN_AUDIENCE = "slideshelf:storage";
 
 /**
  * Validates uploaded file extension, mime type, and file size (50MB limit)
@@ -155,8 +153,9 @@ export async function deleteSlideFile(storagePath: string): Promise<void> {
   }
 
   // Local fallback deletion
+  const baseDir = getStorageBaseDir();
   try {
-    const localFullPath = path.join(getStorageBaseDir(), storagePath);
+    const localFullPath = path.join(baseDir, storagePath);
     await fs.unlink(localFullPath);
   } catch (err) {
     console.warn("Local storage delete error (file may already be gone):", err);
@@ -189,15 +188,22 @@ export async function getSignedSlideUrl(
   }
 
   // Local driver: Generate signed HMAC/JWT token for internal serve endpoint
+  if (!isLocalDemoModeAllowed()) {
+    assertSupabaseConfigured();
+    throw new Error("Local storage URL generation is disabled outside local development mode.");
+  }
+
   const token = await new SignJWT({
     path: storagePath,
     name: originalFileName,
     mode,
   })
     .setProtectedHeader({ alg: "HS256" })
+    .setIssuer(STORAGE_TOKEN_ISSUER)
+    .setAudience(STORAGE_TOKEN_AUDIENCE)
     .setIssuedAt()
     .setExpirationTime("15m")
-    .sign(JWT_SECRET);
+    .sign(getStorageTokenSecretBytes());
 
   const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   return `${baseUrl}/api/storage/serve?token=${encodeURIComponent(token)}`;
@@ -207,12 +213,24 @@ export async function getSignedSlideUrl(
  * Verifies a local storage temporary access token
  */
 export async function verifyLocalStorageToken(token: string) {
+  const secretBytes = getStorageTokenSecretBytes();
   try {
-    const { payload } = await jwtVerify(token, JWT_SECRET);
+    const { payload } = await jwtVerify(token, secretBytes, {
+      algorithms: ["HS256"],
+      issuer: STORAGE_TOKEN_ISSUER,
+      audience: STORAGE_TOKEN_AUDIENCE,
+    });
+    if (
+      typeof payload.path !== "string" ||
+      typeof payload.name !== "string" ||
+      (payload.mode !== "view" && payload.mode !== "download")
+    ) {
+      return null;
+    }
     return {
-      path: payload.path as string,
-      name: payload.name as string,
-      mode: payload.mode as "view" | "download",
+      path: payload.path,
+      name: payload.name,
+      mode: payload.mode,
     };
   } catch {
     return null;

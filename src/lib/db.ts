@@ -1,8 +1,8 @@
 import fs from "fs";
 import path from "path";
-import os from "os";
 import bcrypt from "bcryptjs";
-import { getSupabaseAdmin, isSupabaseConfigured } from "./supabase";
+import { getSupabaseAdmin, isSupabaseConfigured, assertSupabaseConfigured } from "./supabase";
+import { isLocalDemoModeAllowed } from "./env";
 
 export type Role = "STUDENT" | "COURSE_REP";
 
@@ -12,6 +12,7 @@ export type DbUser = {
   email: string;
   passwordHash: string;
   role: Role;
+  tokenVersion: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -52,9 +53,6 @@ type DbSchema = {
 const globalForDb = globalThis as unknown as { __slideshelf_db?: DbSchema };
 
 function getDbDir(): string {
-  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    return path.join(os.tmpdir(), "slideshelf_storage");
-  }
   return path.join(process.cwd(), "storage");
 }
 
@@ -73,6 +71,7 @@ function getInitialSchema(): DbSchema {
       email: "rep@university.edu",
       passwordHash: defaultHash,
       role: "COURSE_REP",
+      tokenVersion: 1,
       createdAt: now,
       updatedAt: now,
     },
@@ -82,6 +81,7 @@ function getInitialSchema(): DbSchema {
       email: "student@university.edu",
       passwordHash: defaultHash,
       role: "STUDENT",
+      tokenVersion: 1,
       createdAt: now,
       updatedAt: now,
     },
@@ -207,6 +207,13 @@ function getInitialSchema(): DbSchema {
 }
 
 function ensureDbFile(): DbSchema {
+  if (!isLocalDemoModeAllowed()) {
+    assertSupabaseConfigured();
+    throw new Error(
+      "Server configuration error: Local fallback database is disabled outside explicit local development mode.",
+    );
+  }
+
   // 1. In-memory singleton hit
   if (globalForDb.__slideshelf_db) {
     return globalForDb.__slideshelf_db;
@@ -225,48 +232,49 @@ function ensureDbFile(): DbSchema {
         return parsed;
       }
     }
-  } catch (err) {
+  } catch {
     // Disk read failed, continue to fallback
   }
 
-  // 3. Initialize fresh schema
+  // 3. Initialize fresh local dev schema
   const initialSchema = getInitialSchema();
   globalForDb.__slideshelf_db = initialSchema;
 
-  // 4. Best-effort write to disk (only in non-Vercel local development)
-  if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    try {
-      if (!fs.existsSync(dbDir)) {
-        fs.mkdirSync(dbDir, { recursive: true });
-      }
-      fs.writeFileSync(dbFile, JSON.stringify(initialSchema, null, 2), "utf-8");
-    } catch {
-      // Local disk write failure is harmless
+  // 4. Write to local disk
+  try {
+    if (!fs.existsSync(dbDir)) {
+      fs.mkdirSync(dbDir, { recursive: true });
     }
+    fs.writeFileSync(dbFile, JSON.stringify(initialSchema, null, 2), "utf-8");
+  } catch {
+    // Local disk write failure is harmless
   }
 
   return initialSchema;
 }
 
 function saveDb(schema: DbSchema) {
+  if (!isLocalDemoModeAllowed()) {
+    throw new Error(
+      "Server configuration error: Local fallback database is disabled.",
+    );
+  }
   globalForDb.__slideshelf_db = schema;
-  if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    try {
-      const dbDir = getDbDir();
-      const dbFile = getDbFile();
-      if (!fs.existsSync(dbDir)) {
-        fs.mkdirSync(dbDir, { recursive: true });
-      }
-      fs.writeFileSync(dbFile, JSON.stringify(schema, null, 2), "utf-8");
-    } catch {
-      // Safe fallback in memory
+  try {
+    const dbDir = getDbDir();
+    const dbFile = getDbFile();
+    if (!fs.existsSync(dbDir)) {
+      fs.mkdirSync(dbDir, { recursive: true });
     }
+    fs.writeFileSync(dbFile, JSON.stringify(schema, null, 2), "utf-8");
+  } catch {
+    // Safe fallback in memory
   }
 }
 
 export const db = {
   user: {
-    async findUnique(args: { where: { email?: string; id?: string } }) {
+    async findUnique(args: { where: { email?: string; id?: string } }): Promise<DbUser | null> {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
         let query = supabase.from("users").select("*");
@@ -288,24 +296,25 @@ export const db = {
           email: data.email,
           passwordHash: data.password_hash,
           role: data.role as Role,
+          tokenVersion: typeof data.token_version === "number" ? data.token_version : 1,
           createdAt: data.created_at,
           updatedAt: data.updated_at,
         };
       }
 
       const data = ensureDbFile();
-      return (
+      const found =
         data.users.find(
           (u) =>
             (args.where.email && u.email.toLowerCase() === args.where.email.toLowerCase()) ||
             (args.where.id && u.id === args.where.id),
-        ) ?? null
-      );
+        ) ?? null;
+      return found ? { ...found, tokenVersion: found.tokenVersion ?? 1 } : null;
     },
 
     async create(args: {
       data: { id?: string; name: string; email: string; passwordHash: string; role: Role };
-    }) {
+    }): Promise<DbUser> {
       if (isSupabaseConfigured()) {
         const supabase = getSupabaseAdmin()!;
         const insertPayload: Record<string, string> = {
@@ -332,6 +341,7 @@ export const db = {
           email: data.email,
           passwordHash: data.password_hash,
           role: data.role as Role,
+          tokenVersion: typeof data.token_version === "number" ? data.token_version : 1,
           createdAt: data.created_at,
           updatedAt: data.updated_at,
         };
@@ -340,8 +350,9 @@ export const db = {
       const data = ensureDbFile();
       const now = new Date().toISOString();
       const newUser: DbUser = {
-        id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: args.data.id || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         ...args.data,
+        tokenVersion: 1,
         createdAt: now,
         updatedAt: now,
       };

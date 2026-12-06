@@ -2,9 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { verifyPassword, createSession, UserRole } from "@/lib/auth";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
+import { getAuthSecretBytes, isLocalDemoModeAllowed } from "@/lib/env";
 
 export async function POST(request: NextRequest) {
   try {
+    // Fail securely if AUTH_SECRET is missing or weak
+    getAuthSecretBytes();
+
     const body = await request.json();
     const { email, password, role } = body;
 
@@ -93,6 +97,7 @@ export async function POST(request: NextRequest) {
         name: user.name,
         email: user.email,
         role: effectiveRole,
+        tokenVersion: user.tokenVersion ?? 1,
       });
 
       const destination = effectiveRole === "COURSE_REP" ? "/rep" : "/student";
@@ -106,6 +111,14 @@ export async function POST(request: NextRequest) {
         },
         destination,
       });
+    }
+
+    if (!isLocalDemoModeAllowed()) {
+      console.error("Login blocked: Supabase is not configured outside local development mode.");
+      return NextResponse.json(
+        { error: "Authentication service is not configured." },
+        { status: 503 },
+      );
     }
 
     const user = await db.user.findUnique({
@@ -142,6 +155,7 @@ export async function POST(request: NextRequest) {
       name: user.name,
       email: user.email,
       role: user.role as UserRole,
+      tokenVersion: user.tokenVersion ?? 1,
     });
 
     const destination = user.role === "COURSE_REP" ? "/rep" : "/student";
