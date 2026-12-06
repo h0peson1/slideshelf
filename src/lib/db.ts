@@ -360,6 +360,83 @@ export const db = {
       saveDb(data);
       return newUser;
     },
+
+    async incrementTokenVersion(userId: string): Promise<number> {
+      if (isSupabaseConfigured()) {
+        const supabase = getSupabaseAdmin()!;
+        const current = await this.findUnique({ where: { id: userId } });
+        if (!current) return 1;
+        const nextVersion = (current.tokenVersion ?? 1) + 1;
+        const { error } = await supabase
+          .from("users")
+          .update({ token_version: nextVersion })
+          .eq("id", userId);
+        if (error) {
+          // Graceful warning if token_version migration is not yet applied
+          console.warn("Could not increment token_version:", error.message);
+          return current.tokenVersion ?? 1;
+        }
+        return nextVersion;
+      }
+
+      const data = ensureDbFile();
+      const user = data.users.find((u) => u.id === userId);
+      if (!user) return 1;
+      user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+      user.updatedAt = new Date().toISOString();
+      saveDb(data);
+      return user.tokenVersion;
+    },
+
+    async updateRole(userId: string, role: Role): Promise<DbUser> {
+      if (isSupabaseConfigured()) {
+        const supabase = getSupabaseAdmin()!;
+        const current = await this.findUnique({ where: { id: userId } });
+        if (!current) {
+          throw new Error("User not found");
+        }
+        const nextVersion = (current.tokenVersion ?? 1) + 1;
+        const { data, error } = await supabase
+          .from("users")
+          .update({ role, token_version: nextVersion })
+          .eq("id", userId)
+          .select()
+          .single();
+
+        if (error || !data) {
+          throw new Error(`Supabase user role update failed: ${error?.message ?? "No data"}`);
+        }
+
+        // Keep Supabase Auth app_metadata consistent if the auth user exists
+        try {
+          await supabase.auth.admin.updateUserById(userId, {
+            app_metadata: { role },
+          });
+        } catch {
+          // Non-fatal if user ID is a legacy usr_* ID rather than an auth.users UUID
+        }
+
+        return {
+          id: data.id,
+          name: data.name,
+          email: data.email,
+          passwordHash: data.password_hash,
+          role: data.role as Role,
+          tokenVersion: typeof data.token_version === "number" ? data.token_version : nextVersion,
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+        };
+      }
+
+      const data = ensureDbFile();
+      const user = data.users.find((u) => u.id === userId);
+      if (!user) throw new Error("User not found");
+      user.role = role;
+      user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+      user.updatedAt = new Date().toISOString();
+      saveDb(data);
+      return user;
+    },
   },
 
   course: {

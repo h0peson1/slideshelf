@@ -118,8 +118,10 @@ export async function uploadSlide(formData: FormData) {
     return { success: false, error: "Selected course does not exist." };
   }
 
-  // File validation
-  const validation = validateSlideFile(file.name, file.type, file.size);
+  const buffer = Buffer.from(await file.arrayBuffer());
+
+  // Server-side file validation (size, extension, MIME type, magic bytes)
+  const validation = validateSlideFile(file.name, file.type, file.size, buffer);
   if (!validation.valid) {
     return { success: false, error: validation.error };
   }
@@ -128,15 +130,13 @@ export async function uploadSlide(formData: FormData) {
   const sizeMB = file.size / (1024 * 1024);
   const formattedSize = sizeMB >= 1 ? `${sizeMB.toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`;
 
-  const buffer = Buffer.from(await file.arrayBuffer());
-
-  // Upload to GCS / local storage driver
+  // Upload to cloud / local storage driver
   let storagePath: string;
   try {
     const uploadResult = await uploadSlideFile({
       buffer,
-      fileName: file.name,
-      fileType: file.type,
+      fileName: validation.sanitizedFileName,
+      fileType: validation.canonicalMimeType,
       courseCode: course.code,
       level: course.level,
       semester: course.semester,
@@ -155,7 +155,7 @@ export async function uploadSlide(formData: FormData) {
         courseId: course.id,
         title,
         week: weekNumber,
-        fileName: file.name,
+        fileName: validation.sanitizedFileName,
         fileType: validation.detectedType,
         fileSize: formattedSize,
         fileSizeBytes: file.size,
@@ -237,20 +237,20 @@ export async function replaceSlideFile(slideId: string, formData: FormData) {
     return { success: false, error: "Slide not found." };
   }
 
-  const validation = validateSlideFile(file.name, file.type, file.size);
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const validation = validateSlideFile(file.name, file.type, file.size, buffer);
   if (!validation.valid) {
     return { success: false, error: validation.error };
   }
 
   const sizeMB = file.size / (1024 * 1024);
   const formattedSize = sizeMB >= 1 ? `${sizeMB.toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`;
-  const buffer = Buffer.from(await file.arrayBuffer());
 
   // Upload new file
   const uploadResult = await uploadSlideFile({
     buffer,
-    fileName: file.name,
-    fileType: file.type,
+    fileName: validation.sanitizedFileName,
+    fileType: validation.canonicalMimeType,
     courseCode: existingSlide.course.code,
     level: existingSlide.course.level,
     semester: existingSlide.course.semester,
@@ -263,7 +263,7 @@ export async function replaceSlideFile(slideId: string, formData: FormData) {
     await db.slide.update({
       where: { id: slideId },
       data: {
-        fileName: file.name,
+        fileName: validation.sanitizedFileName,
         fileType: validation.detectedType,
         fileSize: formattedSize,
         fileSizeBytes: file.size,

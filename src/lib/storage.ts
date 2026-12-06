@@ -1,5 +1,6 @@
 import path from "path";
 import fs from "fs/promises";
+import crypto from "crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { getSupabaseAdmin, isSupabaseConfigured, assertSupabaseConfigured } from "./supabase";
 import { getStorageTokenSecretBytes, isLocalDemoModeAllowed } from "./env";
@@ -31,55 +32,185 @@ export type StorageResult = {
 export const BUCKET_NAME = "lecture-slides";
 
 const ALLOWED_EXTENSIONS = [".pdf", ".ppt", ".pptx"];
-const ALLOWED_MIME_TYPES = [
-  "application/pdf",
-  "application/vnd.ms-powerpoint",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "application/octet-stream", // Some browsers send octet-stream for pptx
-];
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
 const STORAGE_TOKEN_ISSUER = "slideshelf";
 const STORAGE_TOKEN_AUDIENCE = "slideshelf:storage";
 
+type SlideFormatType = "PDF" | "PPT" | "PPTX";
+type SlideExtension = ".pdf" | ".ppt" | ".pptx";
+
+const FORMAT_RULES: Record<
+  SlideExtension,
+  { type: SlideFormatType; mimeTypes: string[]; canonicalMime: string }
+> = {
+  ".pdf": {
+    type: "PDF",
+    mimeTypes: ["application/pdf"],
+    canonicalMime: "application/pdf",
+  },
+  ".ppt": {
+    type: "PPT",
+    mimeTypes: ["application/vnd.ms-powerpoint"],
+    canonicalMime: "application/vnd.ms-powerpoint",
+  },
+  ".pptx": {
+    type: "PPTX",
+    mimeTypes: [
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ],
+    canonicalMime:
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  },
+};
+
+const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04];
+
+function startsWithBytes(buffer: Buffer, signature: number[]): boolean {
+  if (buffer.length < signature.length) return false;
+  for (let i = 0; i < signature.length; i++) {
+    if (buffer[i] !== signature[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Validates uploaded file extension, mime type, and file size (50MB limit)
+ * Inspects file magic bytes and structural markers to identify the true format.
+ */
+export function detectMagicFileType(buffer: Buffer): SlideFormatType | null {
+  if (!buffer || buffer.length < 8) {
+    return null;
+  }
+
+  // PDF: "%PDF-<digit>"
+  if (
+    buffer[0] === 0x25 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x44 &&
+    buffer[3] === 0x46 &&
+    buffer[4] === 0x2d &&
+    buffer[5] >= 0x30 &&
+    buffer[5] <= 0x39
+  ) {
+    return "PDF";
+  }
+
+  // Legacy PowerPoint (.ppt): OLE2 Compound File Binary Format
+  if (startsWithBytes(buffer, OLE2_MAGIC)) {
+    return "PPT";
+  }
+
+  // Modern PowerPoint (.pptx): ZIP container with OOXML Content Types + ppt/ directory
+  if (buffer.length >= 30 && startsWithBytes(buffer, ZIP_MAGIC)) {
+    if (
+      buffer.includes(Buffer.from("[Content_Types].xml")) &&
+      buffer.includes(Buffer.from("ppt/"))
+    ) {
+      return "PPTX";
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Sanitizes client-provided display filenames without trusting path segments.
+ */
+export function sanitizeDisplayFileName(
+  rawFileName: string,
+  expectedExt: SlideExtension,
+): string {
+  const posixBase = path.posix.basename(rawFileName || "");
+  const base = path.win32.basename(posixBase);
+  const cleaned = base
+    .replace(/[\x00-\x1f\x7f"<>|:*?\\/]/g, "_")
+    .replace(/\.\.+/g, ".")
+    .trim();
+
+  if (!cleaned || cleaned === "." || cleaned === "..") {
+    return `lecture-slide${expectedExt}`;
+  }
+
+  const parsed = path.parse(cleaned);
+  const stem = (parsed.name || "lecture-slide").slice(0, 160).trim() || "lecture-slide";
+  return `${stem}${expectedExt}`;
+}
+
+export type SlideValidationResult = {
+  valid: boolean;
+  error?: string;
+  detectedType: SlideFormatType;
+  canonicalMimeType: string;
+  sanitizedFileName: string;
+};
+
+/**
+ * Validates uploaded file size, extension, declared MIME type, and magic-byte signature.
  */
 export function validateSlideFile(
   fileName: string,
   mimeType: string,
   sizeBytes: number,
-): { valid: boolean; error?: string; detectedType: "PDF" | "PPT" | "PPTX" } {
-  if (sizeBytes <= 0) {
-    return { valid: false, error: "Uploaded file is empty.", detectedType: "PDF" };
+  buffer?: Buffer,
+): SlideValidationResult {
+  const defaultInvalid = (error: string): SlideValidationResult => ({
+    valid: false,
+    error,
+    detectedType: "PDF",
+    canonicalMimeType: "application/pdf",
+    sanitizedFileName: "lecture-slide.pdf",
+  });
+
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    return defaultInvalid("Uploaded file is empty.");
   }
 
   if (sizeBytes > MAX_FILE_SIZE_BYTES) {
-    return {
-      valid: false,
-      error: `File exceeds maximum allowed size of 50MB (${(sizeBytes / (1024 * 1024)).toFixed(1)}MB).`,
-      detectedType: "PDF",
-    };
+    return defaultInvalid(
+      `File exceeds maximum allowed size of 50MB (${(sizeBytes / (1024 * 1024)).toFixed(1)}MB).`,
+    );
   }
 
-  const ext = path.extname(fileName).toLowerCase();
+  const ext = path.extname(fileName || "").toLowerCase() as SlideExtension;
   if (!ALLOWED_EXTENSIONS.includes(ext)) {
-    return {
-      valid: false,
-      error: `Unsupported file format '${ext}'. Only PDF (.pdf) and PowerPoint (.ppt, .pptx) files are accepted.`,
-      detectedType: "PDF",
-    };
+    return defaultInvalid(
+      `Unsupported file format '${ext || "unknown"}'. Only PDF (.pdf) and PowerPoint (.ppt, .pptx) files are accepted.`,
+    );
   }
 
-  let detectedType: "PDF" | "PPT" | "PPTX" = "PDF";
-  if (ext === ".pptx") detectedType = "PPTX";
-  else if (ext === ".ppt") detectedType = "PPT";
+  const rule = FORMAT_RULES[ext];
+  const normalizedMime = (mimeType || "").split(";")[0].trim().toLowerCase();
+  if (!rule.mimeTypes.includes(normalizedMime)) {
+    return defaultInvalid(
+      `File MIME type '${normalizedMime || "unknown"}' does not match the '${ext}' extension.`,
+    );
+  }
 
-  return { valid: true, detectedType };
+  if (!buffer || buffer.length === 0) {
+    return defaultInvalid("Uploaded file content is empty or unreadable.");
+  }
+
+  if (buffer.length !== sizeBytes) {
+    return defaultInvalid("Uploaded file size mismatch.");
+  }
+
+  const magicType = detectMagicFileType(buffer);
+  if (!magicType || magicType !== rule.type) {
+    return defaultInvalid(
+      `File content does not match a valid ${rule.type} document.`,
+    );
+  }
+
+  return {
+    valid: true,
+    detectedType: rule.type,
+    canonicalMimeType: rule.canonicalMime,
+    sanitizedFileName: sanitizeDisplayFileName(fileName, ext),
+  };
 }
 
 /**
- * Programmatically constructs the logical storage path hierarchy:
- * slides/level-{level}/semester-{semester}/{courseCode}/week-{week:02d}/{uniqueId}-{fileName}
+ * Constructs a safe server-side storage path using a random UUID (no client filename characters).
  */
 export function generateStoragePath(
   level: number,
@@ -89,23 +220,33 @@ export function generateStoragePath(
   fileName: string,
 ): string {
   const sanitizedCourse = courseCode.replace(/[^a-zA-Z0-9_-]/g, "-").toLowerCase();
-  const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const uniquePrefix = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+  const ext = path.extname(fileName || "").toLowerCase();
+  const safeExt = ALLOWED_EXTENSIONS.includes(ext) ? ext : ".pdf";
   const weekFormatted = `week-${String(week).padStart(2, "0")}`;
 
-  return `slides/level-${level}/semester-${semester}/${sanitizedCourse}/${weekFormatted}/${uniquePrefix}-${sanitizedName}`;
+  return `slides/level-${level}/semester-${semester}/${sanitizedCourse}/${weekFormatted}/${crypto.randomUUID()}${safeExt}`;
 }
 
 /**
  * Uploads a file to Supabase Storage (bucket: lecture-slides) or local fallback driver
  */
 export async function uploadSlideFile(params: UploadParams): Promise<StorageResult> {
+  const validation = validateSlideFile(
+    params.fileName,
+    params.fileType,
+    params.buffer.byteLength,
+    params.buffer,
+  );
+  if (!validation.valid) {
+    throw new Error(validation.error || "Invalid slide file.");
+  }
+
   const storagePath = generateStoragePath(
     params.level,
     params.semester,
     params.courseCode,
     params.week,
-    params.fileName,
+    validation.sanitizedFileName,
   );
 
   if (isSupabaseConfigured()) {
@@ -113,8 +254,8 @@ export async function uploadSlideFile(params: UploadParams): Promise<StorageResu
     const { error: uploadError } = await supabase.storage
       .from(BUCKET_NAME)
       .upload(storagePath, params.buffer, {
-        contentType: params.fileType || "application/octet-stream",
-        upsert: true,
+        contentType: validation.canonicalMimeType,
+        upsert: false,
       });
 
     if (uploadError) {

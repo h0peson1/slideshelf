@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
+import { sanitizeRedirectPath } from "@/lib/redirect";
 
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const from = params.get("from") || "/rep";
+  const from = sanitizeRedirectPath(params.get("from"), "/rep");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -35,7 +36,7 @@ function LoginForm() {
         return;
       }
 
-      router.push(from || "/rep");
+      router.push(sanitizeRedirectPath(from, "/rep"));
       router.refresh();
     } catch {
       setError("Network or server error occurred. Please try again.");

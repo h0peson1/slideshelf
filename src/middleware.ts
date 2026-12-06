@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getAuthSecretBytes } from "./lib/env";
+import { sanitizeRedirectPath } from "./lib/redirect";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "./lib/session-token";
 
 export async function middleware(request: NextRequest) {
@@ -41,7 +42,7 @@ export async function middleware(request: NextRequest) {
 
     if (!sessionUser || sessionUser.role !== "COURSE_REP") {
       const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("from", pathname);
+      loginUrl.searchParams.set("from", sanitizeRedirectPath(pathname, "/rep"));
       return NextResponse.redirect(loginUrl);
     }
   }
