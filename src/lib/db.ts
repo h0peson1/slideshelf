@@ -53,6 +53,9 @@ type DbSchema = {
 const globalForDb = globalThis as unknown as { __slideshelf_db?: DbSchema };
 
 function getDbDir(): string {
+  if (isLocalDemoModeAllowed() && process.env.SLIDESHELF_LOCAL_STORAGE_DIR) {
+    return process.env.SLIDESHELF_LOCAL_STORAGE_DIR;
+  }
   return path.join(process.cwd(), "storage");
 }
 
@@ -224,8 +227,8 @@ function ensureDbFile(): DbSchema {
 
   // 2. Best-effort read from disk
   try {
-    if (fs.existsSync(dbFile)) {
-      const data = fs.readFileSync(dbFile, "utf-8");
+    if (fs.existsSync(/*turbopackIgnore: true*/ dbFile)) {
+      const data = fs.readFileSync(/*turbopackIgnore: true*/ dbFile, "utf-8");
       const parsed = JSON.parse(data);
       if (parsed && Array.isArray(parsed.courses) && Array.isArray(parsed.slides)) {
         globalForDb.__slideshelf_db = parsed;
@@ -242,10 +245,10 @@ function ensureDbFile(): DbSchema {
 
   // 4. Write to local disk
   try {
-    if (!fs.existsSync(dbDir)) {
-      fs.mkdirSync(dbDir, { recursive: true });
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dbDir)) {
+      fs.mkdirSync(/*turbopackIgnore: true*/ dbDir, { recursive: true });
     }
-    fs.writeFileSync(dbFile, JSON.stringify(initialSchema, null, 2), "utf-8");
+    fs.writeFileSync(/*turbopackIgnore: true*/ dbFile, JSON.stringify(initialSchema, null, 2), "utf-8");
   } catch {
     // Local disk write failure is harmless
   }
@@ -263,10 +266,10 @@ function saveDb(schema: DbSchema) {
   try {
     const dbDir = getDbDir();
     const dbFile = getDbFile();
-    if (!fs.existsSync(dbDir)) {
-      fs.mkdirSync(dbDir, { recursive: true });
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dbDir)) {
+      fs.mkdirSync(/*turbopackIgnore: true*/ dbDir, { recursive: true });
     }
-    fs.writeFileSync(dbFile, JSON.stringify(schema, null, 2), "utf-8");
+    fs.writeFileSync(/*turbopackIgnore: true*/ dbFile, JSON.stringify(schema, null, 2), "utf-8");
   } catch {
     // Safe fallback in memory
   }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { verifyPassword, createSession, UserRole } from "@/lib/auth";
+import { verifyPassword, createSession, type UserRole } from "@/lib/auth";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase";
 import { getAuthSecretBytes, isLocalDemoModeAllowed } from "@/lib/env";
 import {

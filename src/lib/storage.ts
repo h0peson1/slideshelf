@@ -9,6 +9,9 @@ export function getStorageBaseDir(): string {
   if (!isLocalDemoModeAllowed()) {
     throw new Error("Local storage is disabled outside explicit local development mode.");
   }
+  if (process.env.SLIDESHELF_LOCAL_STORAGE_DIR) {
+    return process.env.SLIDESHELF_LOCAL_STORAGE_DIR;
+  }
   return path.join(process.cwd(), "storage");
 }
 
@@ -266,7 +269,7 @@ export async function uploadSlideFile(params: UploadParams): Promise<StorageResu
   }
 
   // Local fallback storage driver
-  const localFullPath = path.join(getStorageBaseDir(), storagePath);
+  const localFullPath = path.join(/*turbopackIgnore: true*/ getStorageBaseDir(), storagePath);
   try {
     await fs.mkdir(path.dirname(localFullPath), { recursive: true });
     await fs.writeFile(localFullPath, params.buffer);
@@ -296,7 +299,7 @@ export async function deleteSlideFile(storagePath: string): Promise<void> {
   // Local fallback deletion
   const baseDir = getStorageBaseDir();
   try {
-    const localFullPath = path.join(baseDir, storagePath);
+    const localFullPath = path.join(/*turbopackIgnore: true*/ baseDir, storagePath);
     await fs.unlink(localFullPath);
   } catch (err) {
     console.warn("Local storage delete error (file may already be gone):", err);
